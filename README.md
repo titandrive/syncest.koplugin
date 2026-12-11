@@ -90,9 +90,9 @@ The `<book-hash>` folder names are stable machine identifiers. The `_<Book Title
 
 `annotations.json` stores notes and highlights for a single book. Deleted annotations are synced as tombstones so another device can remove the same annotation instead of resurrecting it.
 
-`stats.json` stores reading-stat rows from KOReader's statistics database. Stats uploads use an exclusive WebDAV write lock, upload and verify a temporary file, preserve the previous valid file as `stats.json.bak`, then publish with a WebDAV MOVE. A failed or interrupted transfer never uploads partial bytes over the live file. This requires a WebDAV server that supports write locks and file MOVE; Syncest does not fall back to unsafe direct overwrites. Locks expire after three minutes if a device stops mid-sync. Older Syncest versions can still read the same format, but must be updated to protect their uploads too.
+`stats.json` stores reading-stat rows from KOReader's statistics database. Stats uploads use an exclusive WebDAV write lock, upload and verify a temporary file, preserve the previous valid file as `stats.json.bak`, then publish with a WebDAV MOVE. A failed or interrupted transfer never uploads partial bytes over the live file. This requires a WebDAV server that supports write locks and file MOVE; Syncest does not fall back to unsafe direct overwrites. Locks expire after three minutes if a device stops mid-sync. While holding the lock, Syncest also deletes staging files left by uploads that were interrupted before they could clean up (`stats.json.syncest-*.tmp` and `.tmp.bak`), and `stats.json.corrupt-*` copies set aside by older versions. Older Syncest versions can still read the same format, but must be updated to protect their uploads too.
 
-`vocab.json` stores vocabulary builder entries.
+`vocab.json` stores vocabulary builder entries. A word deleted from the Vocabulary builder is synced as a deletion (a tombstone with `deleted` and `deleted_time`), so it's removed on your other devices instead of coming back; adding the word again later brings it back. Each device remembers the words it last synced in `koreader/settings/syncest/vocab_known.json` to tell a deleted word from one it never had.
 
 `silverfish.json` stores the Silverfish pet (only when the Silverfish plugin is installed). The pet is one evolving state, so it is not merged field by field: the most-fed copy wins. A later generation beats an earlier one, then more letters eaten; between two different pets with equal progress the older pet wins, so a fresh egg on a new device never replaces an existing pet. A push that finds a more-fed pet on the server adopts that pet instead of overwriting it. The state is stored in Silverfish's own Lua serialization inside the JSON so it round-trips exactly.
 
@@ -171,6 +171,11 @@ The Library view menu keeps cloud-location filters in their own section. `Cloud 
 Manual and automatic stats pushes and pulls reconcile the complete statistics history, including older sessions uploaded late and duration updates to existing sessions. Imported books with a missing page count are repaired from their session data so KOReader's stats views include them.
 
 ## Changelog
+
+### 1.2.17
+
+- Sync word deletions from the Vocabulary builder. A deleted word used to come back on the next pull, because the cloud copy kept every word it had ever seen; it now goes up as a deletion and is removed on your other devices too. Adding the word again later brings it back. The first sync after updating only records which words you have, so deletions start counting from then.
+- Clear away leftovers of interrupted statistics uploads (`stats.json.syncest-*.tmp`, `.tmp.bak`) and `stats.json.corrupt-*` copies from older versions. This happens during a stats upload while Syncest holds the lock, so it never touches a file another device is uploading.
 
 ### 1.2.16
 

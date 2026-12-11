@@ -14,6 +14,8 @@ local locations = {
     syncest_group_thumbnails = "cache/group_thumbnails",
     syncest_cache = "cache/updater",
     syncest_debug = "debug.log",
+    -- The vocabulary words this device last synced, to tell a word deleted here from one never seen.
+    vocab_known = "vocab_known.json",
 }
 local result_prefixes = {
     "progress_push", "progress_pull", "stats_push", "stats_pull",

@@ -969,13 +969,14 @@ function Syncest:_backgroundPushVocab(notify)
         end
         local pushed = false
         local message = nil
-        client:pushChanges({ vocab = words }, function(success, _response, status)
+        client:pushChanges({ vocab = Vocab:withDeletions(words) }, function(success, _response, status)
             pushed = success == true
             message = tostring(status or "")
         end)
         if not pushed then
             return { success = false, message = message }
         end
+        Vocab:saveKnown(words)
         return { success = true, vocab_last_pushed_at = os.time() }
     end, function(result)
         if not result.empty then

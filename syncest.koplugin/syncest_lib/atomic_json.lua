@@ -20,6 +20,34 @@ function M.nonce()
         :gsub("[^%w]", "")
 end
 
+local function escape(s)
+    return (s:gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0"))
+end
+
+-- Leftovers of interrupted publications of `url`: staging copies (<name>.syncest-<nonce>.tmp, and their .tmp.bak
+-- backups) that a killed process never deleted, and <name>.corrupt-* copies set aside by older versions. Only call
+-- while holding the write lock: then no other device is mid-publication, so every staging file is abandoned.
+-- Best-effort; a failed listing or delete leaves the files for next time.
+function M.sweep(url, request)
+    local folder, name = url:match("^(.*/)([^/]+)$")
+    if not folder then return 0 end
+    local body = [[<?xml version="1.0"?><D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/></D:prop></D:propfind>]]
+    local code, listing = request("PROPFIND", folder, body, { ["Content-Type"] = "application/xml", Depth = "1" })
+    if type(code) ~= "number" or code < 200 or code >= 300 or type(listing) ~= "string" then return 0 end
+    local base = escape(name)
+    local removed = 0
+    for href in listing:gmatch("<[%w]*:?href[^>]*>%s*(.-)%s*</[%w]*:?href>") do
+        local file = href:match("([^/]+)$")
+        if file and (file:match("^" .. base .. "%.syncest%-%x+%.tmp$")
+                or file:match("^" .. base .. "%.syncest%-%x+%.tmp%.bak$")
+                or file:match("^" .. base .. "%.corrupt%-")) then
+            local ok, del = pcall(request, "DELETE", folder .. file)
+            if ok and type(del) == "number" and del >= 200 and del < 300 then removed = removed + 1 end
+        end
+    end
+    return removed
+end
+
 -- transform(old_body) must validate the old document and return complete JSON.
 -- nil means this is the first publication (GET returned 404).
 function M.update(url, request, transform, nonce)
@@ -44,6 +72,8 @@ function M.update(url, request, transform, nonce)
                 token = nil
                 error("server did not return a usable write lock")
             end
+            -- Holding the lock, so staging files from interrupted uploads are safe to clear away.
+            pcall(M.sweep, url, request)
             -- Re-read after acquiring the lock so another device's update is merged.
             old = checked("GET", url)
         else

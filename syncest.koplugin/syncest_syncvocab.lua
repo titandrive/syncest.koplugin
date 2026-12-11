@@ -5,6 +5,63 @@ local _ = require("syncest_i18n")
 
 local SyncVocab = {}
 
+-- Deletions: KOReader just drops a deleted word's row, and the server merge keeps every word it has seen, so a
+-- deleted word used to come back. Each device remembers the words it last synced (vocab_known.json); a word in that
+-- list but no longer in the Vocabulary builder was deleted here, and goes up as a tombstone
+-- ({word, deleted = true, deleted_time}). The newer of a tombstone and an entry wins in the server merge, so a word
+-- added again later returns; a pulled tombstone deletes the word on other devices.
+
+local function known_path()
+    return require("syncest_lib.storage").path("vocab_known")
+end
+
+--- The words this device last synced, as a set, or nil before its first sync with this version.
+function SyncVocab:loadKnown()
+    local f = io.open(known_path(), "r")
+    if not f then return nil end
+    local body = f:read("*a")
+    f:close()
+    local ok, data = pcall(function() return require("json").decode(body) end)
+    if not ok or type(data) ~= "table" or type(data.words) ~= "table" then return nil end
+    local set = {}
+    for _, w in ipairs(data.words) do
+        if type(w) == "string" then set[w] = true end
+    end
+    return set
+end
+
+function SyncVocab:saveKnown(words)
+    local names = {}
+    for _, w in ipairs(words or {}) do
+        if w.word and not w.deleted then names[#names + 1] = w.word end
+    end
+    local path = known_path()
+    local tmp = path .. ".tmp"
+    local f = io.open(tmp, "w")
+    if not f then return end
+    f:write(require("json").encode({ words = names }))
+    f:close()
+    os.rename(tmp, path)
+end
+
+--- What to push: every word in the Vocabulary builder, plus a tombstone for each word synced before but gone now.
+--- No tombstones when the builder is empty: that's more likely a missing database than every word deleted.
+function SyncVocab:withDeletions(words)
+    local known = self:loadKnown()
+    if not known or #words == 0 then return words end
+    local current = {}
+    for _, w in ipairs(words) do current[w.word] = true end
+    local out = {}
+    for _, w in ipairs(words) do out[#out + 1] = w end
+    local now = os.time()
+    for word in pairs(known) do
+        if not current[word] then
+            out[#out + 1] = { word = word, deleted = true, deleted_time = now }
+        end
+    end
+    return out
+end
+
 local function db_path()
     return DataStorage:getSettingsDir() .. "/vocabulary_builder.sqlite3"
 end
@@ -90,13 +147,16 @@ function SyncVocab:applyWords(words)
     if not ok_prep then conn:exec("ROLLBACK;") conn:close() return 0 end
     ok_prep, last_rowid   = pcall(function() return conn:prepare("SELECT last_insert_rowid()") end)
     if not ok_prep then conn:exec("ROLLBACK;") conn:close() return 0 end
-    ok_prep, find_word    = pcall(function() return conn:prepare("SELECT review_count, streak_count FROM vocabulary WHERE word = ?") end)
+    ok_prep, find_word    = pcall(function() return conn:prepare("SELECT review_count, streak_count, create_time, review_time FROM vocabulary WHERE word = ?") end)
     if not ok_prep then conn:exec("ROLLBACK;") conn:close() return 0 end
     ok_prep, insert_word  = pcall(function() return conn:prepare([[
         INSERT OR IGNORE INTO vocabulary
         (word, title_id, create_time, review_time, due_time, review_count, streak_count, highlight, prev_context, next_context)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ]]) end)
+    if not ok_prep then conn:exec("ROLLBACK;") conn:close() return 0 end
+    local delete_word
+    ok_prep, delete_word  = pcall(function() return conn:prepare("DELETE FROM vocabulary WHERE word = ?") end)
     if not ok_prep then conn:exec("ROLLBACK;") conn:close() return 0 end
     ok_prep, update_word  = pcall(function() return conn:prepare([[
         UPDATE vocabulary SET review_count = ?, streak_count = ?, review_time = ?, due_time = ?
@@ -106,6 +166,18 @@ function SyncVocab:applyWords(words)
 
     for _, w in ipairs(words) do
         if not w.word then goto continue end
+
+        if w.deleted then
+            -- Deleted on another device: delete here too, unless it was added or reviewed here since.
+            local row = find_word:reset():bind(w.word):step()
+            if row then
+                local stamp = math.max(tonumber(row[3]) or 0, tonumber(row[4]) or 0)
+                if stamp <= (tonumber(w.deleted_time) or 0) then
+                    delete_word:reset():bind(w.word):step()
+                end
+            end
+            goto continue
+        end
 
         local title_id = nil
         if w.title then
@@ -152,9 +224,12 @@ function SyncVocab:applyWords(words)
     find_word:close()
     insert_word:close()
     update_word:close()
+    delete_word:close()
 
     conn:exec("COMMIT;")
     conn:close()
+    -- What's in the builder now (pulled words included, pulled deletions gone) is what this device has synced.
+    self:saveKnown(self:getWords())
     return added
 end
 
@@ -164,9 +239,10 @@ function SyncVocab:push(settings, client, interactive, notify_fn)
     if #words == 0 and not interactive then return end
 
     client:pushChanges(
-        { vocab = words },
+        { vocab = self:withDeletions(words) },
         function(success, _response)
             if success then
+                self:saveKnown(words)
                 settings.vocab_last_pushed_at = os.time()
                 G_reader_settings:saveSetting("webdav_sync", settings)
                 if notify_fn then notify_fn("vocab", "pushed") end

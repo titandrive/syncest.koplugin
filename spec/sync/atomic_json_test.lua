@@ -74,3 +74,37 @@ ok,live,backup=scenario{competing=true};assert(ok and live=='other-device+local'
 ok,live=scenario{missing=true};assert(ok and live=='empty+local')
 ok,live=scenario{missing=true,create_race=true};assert(not ok and live=='other-device')
 print('PASS: staged verification, interrupted upload/backup/replacement, lost acknowledgement, locks, expiry, competing writers, first publication, invalid source')
+
+-- Sweep: abandoned staging copies and set-aside corrupt copies go while the lock is held; the live file, its backup,
+-- other documents and a staging file that isn't ours to judge by name stay.
+do
+    local folder = 'https://server/'
+    local files = {
+        'stats.json', 'stats.json.bak', 'vocab.json',
+        'stats.json.syncest-0da8f9e9bbc6c015c3ec509f0ad9c723.tmp',
+        'stats.json.syncest-46061b4560407b6a6d311896f4f864a6.tmp.bak',
+        'stats.json.corrupt-20260909-d3920c394109443089bb0d9712147aa0',
+        'library.json.syncest-0da8f9e9bbc6c015c3ec509f0ad9c723.tmp',
+    }
+    local present = {}
+    for _, f in ipairs(files) do present[f] = true end
+    local function request(method, path)
+        if method == 'PROPFIND' then
+            assert(path == folder)
+            local xml = { '<d:multistatus xmlns:d="DAV:"><d:response><d:href>/</d:href></d:response>' }
+            for f in pairs(present) do xml[#xml + 1] = '<d:response><d:href>/' .. f .. '</d:href></d:response>' end
+            xml[#xml + 1] = '</d:multistatus>'
+            return 207, table.concat(xml), {}
+        elseif method == 'DELETE' then
+            present[path:sub(#folder + 1)] = nil
+            return 204, '', {}
+        end
+        error(method)
+    end
+    local removed = Atomic.sweep(folder .. 'stats.json', request)
+    assert(removed == 3, 'removed ' .. removed)
+    assert(present['stats.json'] and present['stats.json.bak'] and present['vocab.json'])
+    assert(present['library.json.syncest-0da8f9e9bbc6c015c3ec509f0ad9c723.tmp'])
+    assert(not present['stats.json.corrupt-20260909-d3920c394109443089bb0d9712147aa0'])
+    print('PASS: sweep clears abandoned stats staging and corrupt copies only')
+end

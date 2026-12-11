@@ -575,7 +575,14 @@ function WebDavSyncClient:_mergeBooks(existing, incoming)
     return result
 end
 
+-- When a word entry last changed (added or reviewed), or when a tombstone deleted it.
+local function vocab_stamp(w)
+    if w.deleted then return tonumber(w.deleted_time) or 0 end
+    return math.max(tonumber(w.create_time) or 0, tonumber(w.review_time) or 0)
+end
+
 -- Union-merge vocab words by word; higher review_count wins, then newer review_time.
+-- A deletion (tombstone, see syncest_syncvocab.lua) against an entry: the newer wins, the deletion on a tie.
 function WebDavSyncClient:_mergeVocab(existing, incoming)
     local by_word = {}
     for _, w in ipairs(existing or {}) do
@@ -584,8 +591,12 @@ function WebDavSyncClient:_mergeVocab(existing, incoming)
     for _, w in ipairs(incoming or {}) do
         if w.word then
             local ex = by_word[w.word]
-            if not ex
-                    or (w.review_count or 0) > (ex.review_count or 0)
+            if not ex then
+                by_word[w.word] = w
+            elseif w.deleted or ex.deleted then
+                local a, b = vocab_stamp(w), vocab_stamp(ex)
+                if a > b or (a == b and w.deleted and not ex.deleted) then by_word[w.word] = w end
+            elseif (w.review_count or 0) > (ex.review_count or 0)
                     or ((w.review_count or 0) == (ex.review_count or 0)
                         and (w.review_time or 0) > (ex.review_time or 0)) then
                 by_word[w.word] = w
